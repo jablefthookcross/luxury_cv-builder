@@ -86,10 +86,53 @@ export class ProfilePage extends BasePage {
     if (data.personal_info.linkedin) await this.linkedinInput.fill(data.personal_info.linkedin);
     if (data.personal_info.github) await this.githubInput.fill(data.personal_info.github);
     await this.summaryInput.fill(data.summary);
+
+    // Fill experience cards if none rendered yet
+    const existingExp = await this.experienceList.locator(".editor-card-item").count();
+    if (existingExp === 0 && data.experience?.length) {
+      for (let i = 0; i < data.experience.length; i++) {
+        const exp = data.experience[i];
+        await this.addExperienceBtn.click();
+        const card = this.experienceList.locator(".editor-card-item").nth(i);
+        await card.locator(".exp-position").fill(exp.position);
+        await card.locator(".exp-company").fill(exp.company);
+        await card.locator(".exp-start").fill(exp.start_date);
+        await card.locator(".exp-end").fill(exp.end_date);
+        await card.locator(".exp-location").fill(exp.location);
+        await card.locator(".exp-highlights").fill(exp.highlights.join("\n"));
+      }
+    }
+
+    // Fill skill category cards if none rendered yet
+    const existingSkills = await this.skillsList.locator(".editor-card-item").count();
+    if (existingSkills === 0 && data.skills?.length) {
+      for (let i = 0; i < data.skills.length; i++) {
+        const sk = data.skills[i];
+        await this.addSkillBtn.click();
+        const card = this.skillsList.locator(".editor-card-item").nth(i);
+        await card.locator(".skill-cat-name").fill(sk.category);
+        await card.locator(".skill-items").fill(sk.items.join(", "));
+      }
+    }
+
+    // Fill language cards if none rendered yet
+    const existingLangs = await this.languagesList.locator(".editor-card-item").count();
+    if (existingLangs === 0 && data.languages?.length) {
+      for (let i = 0; i < data.languages.length; i++) {
+        const lang = data.languages[i];
+        await this.addLanguageBtn.click();
+        const card = this.languagesList.locator(".editor-card-item").nth(i);
+        await card.locator(".lang-name").fill(lang.language);
+        await card.locator(".lang-level").fill(lang.level);
+      }
+    }
   }
 
   async save(): Promise<void> {
+    const saveResponsePromise = this.page.waitForResponse(
+      (res) => res.url().includes("/api/profile") && res.request().method() === "POST"
+    );
     await this.saveProfileBtn.click();
-    await this.page.waitForTimeout(600);
+    await saveResponsePromise;
   }
 }

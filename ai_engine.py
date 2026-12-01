@@ -20,6 +20,7 @@ from typing import Dict, Any, Optional, List, Set
 
 from job_analyzer import JobAnalyzer, ARCHETYPES
 from qa_logic_engine import QALogicEngine
+from job_extractor import call_gemini_json
 
 APP_DIR = Path(__file__).parent
 CATALOG_PATH = APP_DIR / "it_terms_catalog.json"
@@ -253,38 +254,31 @@ ZASADY KOREKTY:
 7. ZASADA PIERWSZEJ OSOBY: W sekcji 'summary' pisz w pierwszej osobie (np. 'Specjalizuję się...', 'Projektuję...', 'Posiadam...') lub w zwięzłej formie profilowej. NIGDY nie pisz w trzeciej osobie (np. 'Michał posiada...', 'Zna...', 'Specjalizuje się...').
 8. ZASADA CZYSTEJ TREŚCI: Pola w JSON muszą zawierać wyłącznie ostateczny tekst do wydruku w CV. Pod żadnym pozorem nie przepisuj poleceń użytkownika (np. 'Dodaj...', 'Zmień...', 'Wskaż...').
 """
-        models_to_try = ["gemini-2.5-flash", "gemini-flash-latest", "gemini-2.5-pro"]
-        api_key = self.gemini_key or os.environ.get("GEMINI_API_KEY", "")
+        api_key = (self.gemini_key or os.environ.get("GEMINI_API_KEY", "")).strip()
 
-        if api_key.strip():
-            for model_name in models_to_try:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key.strip()}"
-                payload = {
-                    "contents": [{"parts": [{"text": prompt}]}],
-                    "generationConfig": {
-                        "temperature": 0.1,
-                        "responseMimeType": "application/json"
-                    }
-                }
-                try:
-                    req = urllib.request.Request(
-                        url,
-                        data=json.dumps(payload).encode("utf-8"),
-                        headers={"Content-Type": "application/json"}
-                    )
-                    with urllib.request.urlopen(req, timeout=6) as response:
-                        res_data = json.loads(response.read().decode("utf-8"))
-                        text_response = res_data["candidates"][0]["content"]["parts"][0]["text"]
-                        parsed = self._clean_and_parse_json(text_response, None)
-                        if parsed and isinstance(parsed, dict):
-                            return parsed
-                except Exception as e:
-                    print(f"[AIEngine Refine] Gemini model {model_name} failed: {e}")
-                    if isinstance(e, urllib.error.HTTPError) and e.code in [400, 401, 403, 404, 429]:
-                        break
-                    continue
+        if self.provider in ("gemini", "auto") and api_key:
+            try:
+                parsed = call_gemini_json(
+                    prompt_text=prompt,
+                    api_key=api_key,
+                    temperature=0.1,
+                    max_output_tokens=2048,
+                    timeout=12,
+                )
+                # Normalize skills shape if Gemini returned a dict or flat list
+                raw_skills = parsed.get("skills")
+                if isinstance(raw_skills, dict):
+                    parsed["skills"] = [
+                        {"category": str(k), "items": [str(x) for x in v] if isinstance(v, list) else [str(v)]}
+                        for k, v in raw_skills.items()
+                    ]
+                elif isinstance(raw_skills, list) and raw_skills and isinstance(raw_skills[0], str):
+                    parsed["skills"] = [{"category": "Skills", "items": raw_skills}]
+                return parsed
+            except Exception as e:
+                print(f"[AIEngine Refine] Gemini failed: {e}")
 
-        # Deterministic NLP fallback if Gemini is offline
+        # Deterministic NLP fallback if Gemini is offline or provider=='fallback'
         return self._refine_with_deterministic_nlp(clean_current, user_instruction)
 
     def _refine_with_deterministic_nlp(self, current_data: Dict[str, Any], instruction: str) -> Dict[str, Any]:
@@ -530,41 +524,17 @@ Zwróć TYLKO czysty obiekt JSON dopasowanego CV zgodnie z podanym schematem.
 
     def _tailor_with_gemini(self, master_profile: Dict[str, Any], job_description: str, target_role: str, lang: str = "pl") -> Dict[str, Any]:
         """
-        Calls Gemini 2.5 Flash / 1.5 Flash with forced Structured Output (responseMimeType: application/json).
+        Calls Gemini Flash with forced Structured Output (responseMimeType: application/json).
         """
-        models_to_try = ["gemini-2.5-flash", "gemini-flash-latest", "gemini-2.5-pro"]
-        last_error = None
-
         prompt = self._build_prompt(master_profile, job_description, target_role, lang=lang)
-        payload = {
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {
-                "temperature": 0.2,
-                "responseMimeType": "application/json"
-            }
-        }
-
-        for model_name in models_to_try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={self.gemini_key}"
-            try:
-                req = urllib.request.Request(
-                    url,
-                    data=json.dumps(payload).encode("utf-8"),
-                    headers={"Content-Type": "application/json"}
-                )
-                with urllib.request.urlopen(req, timeout=6) as response:
-                    res_data = json.loads(response.read().decode("utf-8"))
-                    text_response = res_data["candidates"][0]["content"]["parts"][0]["text"]
-                    parsed = self._clean_and_parse_json(text_response, None)
-                    if parsed and isinstance(parsed, dict):
-                        return self._normalize_gemini_output(parsed, master_profile)
-            except Exception as e:
-                last_error = e
-                if isinstance(e, urllib.error.HTTPError) and e.code in [400, 401, 403, 404, 429]:
-                    break
-                continue
-
-        raise RuntimeError(f"All Gemini models failed. Last error: {last_error}")
+        parsed = call_gemini_json(
+            prompt_text=prompt,
+            api_key=self.gemini_key,
+            temperature=0.2,
+            max_output_tokens=2048,
+            timeout=12,
+        )
+        return self._normalize_gemini_output(parsed, master_profile)
 
     def _normalize_gemini_output(self, parsed: Dict[str, Any], master_profile: Dict[str, Any]) -> Dict[str, Any]:
         normalized = json.loads(json.dumps(master_profile))

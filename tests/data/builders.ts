@@ -45,11 +45,12 @@ export function buildQaUser(overrides: Partial<QaUser> = {}): QaUser {
 }
 
 export function buildCandidateProfile(overrides: Partial<CandidateProfile> = {}): CandidateProfile {
+  const uniqueSuffix = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
   return {
     personal_info: {
       full_name: "Jan Kowalski",
       title: "Senior QA Automation Engineer",
-      email: "jan.kowalski@example.com",
+      email: `jan.kowalski.${uniqueSuffix}@vitaecraft.test`,
       phone: "+48 500 100 200",
       location: "Warszawa",
       linkedin: "https://linkedin.com/in/jankowalski-qa",

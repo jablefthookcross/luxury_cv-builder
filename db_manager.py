@@ -70,6 +70,51 @@ class DBManager:
     def is_supabase_enabled() -> bool:
         return supabase_client is not None
 
+    @staticmethod
+    def _is_owner_username(username: str) -> bool:
+        uname = (username or "").strip().lower()
+        return any(k in uname for k in ["mmkosowski", "michal", "mike", "jablefthookcross"]) or uname == "tester_qa_2026"
+
+    @classmethod
+    def _fetch_user_from_supabase(cls, username: str) -> Optional[Dict[str, Any]]:
+        if not cls.is_supabase_enabled():
+            return None
+        try:
+            res = supabase_client.table("app_users").select("*").eq("username", username).limit(1).execute()
+            if res.data and len(res.data) > 0:
+                row = res.data[0]
+                record = {
+                    "id": str(row.get("id")),
+                    "username": row.get("username", username),
+                    "full_name": row.get("full_name", ""),
+                    "password_hash": row.get("password_hash", ""),
+                    "created_at": row.get("created_at", ""),
+                }
+                users_db = _load_json(USERS_FILE, {})
+                users_db[username] = record
+                _save_json(USERS_FILE, users_db)
+                return record
+        except Exception as e:
+            print(f"[DBManager Warning] Supabase app_users read: {e}")
+        return None
+
+    @classmethod
+    def _save_user_to_supabase(cls, record: Dict[str, Any]) -> bool:
+        if not cls.is_supabase_enabled():
+            return False
+        try:
+            supabase_client.table("app_users").upsert({
+                "id": record["id"],
+                "username": record["username"],
+                "full_name": record.get("full_name", ""),
+                "password_hash": record["password_hash"],
+                "created_at": record.get("created_at", ""),
+            }).execute()
+            return True
+        except Exception as e:
+            print(f"[DBManager Warning] Supabase app_users write: {e}")
+            return False
+
     @classmethod
     def create_token(cls, user_id: str, username: str) -> str:
         """Creates a tamper-proof HMAC-SHA256 signed session token."""
@@ -123,21 +168,23 @@ class DBManager:
             return {"status": "error", "message": "Hasło musi mieć co najmniej 4 znaki."}
 
         users_db = _load_json(USERS_FILE, {})
-        if username in users_db:
+        if username in users_db or cls._fetch_user_from_supabase(username):
             return {"status": "error", "message": "Użytkownik o takim loginie już istnieje. Zaloguj się."}
 
         user_id = str(uuid.uuid4())
         pwd_hash = generate_password_hash(password)
         
-        # Save user to store
-        users_db[username] = {
+        # Save user to local cache and Supabase Cloud
+        user_record = {
             "id": user_id,
             "username": username,
             "full_name": full_name_clean,
             "password_hash": pwd_hash,
             "created_at": time.strftime("%Y-%m-%d %H:%M:%S")
         }
+        users_db[username] = user_record
         _save_json(USERS_FILE, users_db)
+        cls._save_user_to_supabase(user_record)
 
         # Initialize a clean, isolated starter profile for this new user (no data leakage)
         init_profile = {
@@ -178,7 +225,7 @@ class DBManager:
             return {"status": "error", "message": "Wprowadź login/e-mail oraz hasło."}
 
         users_db = _load_json(USERS_FILE, {})
-        user_record = users_db.get(username)
+        user_record = users_db.get(username) or cls._fetch_user_from_supabase(username)
 
         if not user_record or not check_password_hash(user_record.get("password_hash", ""), password):
             return {"status": "error", "message": "Błędny login lub hasło."}
@@ -277,17 +324,11 @@ class DBManager:
             for uname, udata in users_db.items():
                 if udata.get("id") == user_id:
                     user_email = uname
-                    if any(k in uname for k in ["mmkosowski", "michal", "mike", "jablefthookcross"]):
+                    if cls._is_owner_username(uname):
                         is_owner = True
                     break
 
-            if is_owner:
-                master = _load_json(DEFAULT_PROFILE_PATH, {})
-                profiles_db[user_id] = master
-                _save_json(USER_PROFILES_FILE, profiles_db)
-                return master
-
-            # Sync check with Supabase if enabled
+            # Sync check with Supabase first (preserves edits across ephemeral restarts)
             if cls.is_supabase_enabled():
                 try:
                     res = supabase_client.table("profiles").select("*").eq("id", user_id).execute()
@@ -312,11 +353,18 @@ class DBManager:
                             "education": row.get("education") or [],
                             "certifications": row.get("certifications") or []
                         }
-                        profiles_db[user_id] = prof
-                        _save_json(USER_PROFILES_FILE, profiles_db)
-                        return prof
+                        if not is_owner or prof.get("experience") or prof.get("summary"):
+                            profiles_db[user_id] = prof
+                            _save_json(USER_PROFILES_FILE, profiles_db)
+                            return prof
                 except Exception as e:
                     print(f"[DBManager Warning] Supabase profile read: {e}")
+
+            if is_owner:
+                master = _load_json(DEFAULT_PROFILE_PATH, {})
+                profiles_db[user_id] = master
+                _save_json(USER_PROFILES_FILE, profiles_db)
+                return master
 
             empty_prof = cls.get_empty_profile(email=user_email)
             profiles_db[user_id] = empty_prof
@@ -378,6 +426,7 @@ class DBManager:
                     payload = {
                         "id": user_id,
                         "full_name": pinfo.get("full_name", ""),
+                        "title": pinfo.get("title", ""),
                         "email": pinfo.get("email", ""),
                         "phone": pinfo.get("phone", ""),
                         "location": pinfo.get("location", "Warszawa"),
@@ -390,7 +439,14 @@ class DBManager:
                         "education": [],
                         "updated_at": time.strftime("%Y-%m-%d %H:%M:%S")
                     }
-                    supabase_client.table("profiles").upsert(payload).execute()
+                    try:
+                        supabase_client.table("profiles").upsert(payload).execute()
+                    except Exception as col_err:
+                        if "PGRST204" in str(col_err) or "title" in str(col_err):
+                            payload.pop("title", None)
+                            supabase_client.table("profiles").upsert(payload).execute()
+                        else:
+                            raise
                 except Exception as e:
                     print(f"[DBManager Warning] Supabase save: {e}")
             return True
@@ -414,15 +470,18 @@ class DBManager:
         users_db = _load_json(USERS_FILE, {})
         new_users_db = {}
         owner_ids = set()
+        deleted_user_ids = []
 
         for uname, udata in users_db.items():
-            is_owner = any(k in uname.lower() for k in ["mmkosowski", "michal", "mike", "jablefthookcross"]) or uname == "tester_qa_2026"
+            is_owner = cls._is_owner_username(uname)
             if preserve_owner and is_owner:
                 new_users_db[uname] = udata
                 if udata.get("id"):
                     owner_ids.add(udata.get("id"))
             else:
                 deleted_users += 1
+                if udata.get("id"):
+                    deleted_user_ids.append(udata.get("id"))
 
         _save_json(USERS_FILE, new_users_db)
 
@@ -461,10 +520,35 @@ class DBManager:
         # 5. Czyszczenie Supabase (jeśli podłączona baza w chmurze)
         if cls.is_supabase_enabled():
             try:
-                # Wyczyść zapisane CV w chmurze
+                # Wyczyść zapisane CV testowe w chmurze
                 supabase_client.table("saved_cvs").delete().neq("id", "00000000-0000-0000-0000-000000000000").execute()
             except Exception as e:
-                print(f"[Nuclear Cleanup Supabase Warning]: {e}")
+                print(f"[Nuclear Cleanup Supabase Warning] saved_cvs: {e}")
+
+            try:
+                # Wyczyść konta testowe w app_users (jeśli tabela istnieje)
+                res_users = supabase_client.table("app_users").select("id, username").execute()
+                to_del_ids = []
+                for row in (res_users.data or []):
+                    uname = row.get("username", "")
+                    if not (preserve_owner and cls._is_owner_username(uname)):
+                        to_del_ids.append(str(row.get("id")))
+                if to_del_ids:
+                    supabase_client.table("app_users").delete().in_("id", to_del_ids).execute()
+                    deleted_user_ids.extend(to_del_ids)
+            except Exception as e:
+                print(f"[Nuclear Cleanup Supabase Warning] app_users: {e}")
+
+            try:
+                # Wyczyść profile testowe z Supabase profiles (zachowując właściciela)
+                supabase_client.table("profiles").delete().like("email", "qa_test_%").execute()
+                supabase_client.table("profiles").delete().like("email", "probe_%").execute()
+                if deleted_user_ids:
+                    unique_ids = [uid for uid in set(deleted_user_ids) if uid not in owner_ids]
+                    if unique_ids:
+                        supabase_client.table("profiles").delete().in_("id", unique_ids).execute()
+            except Exception as e:
+                print(f"[Nuclear Cleanup Supabase Warning] profiles: {e}")
 
         return {
             "status": "success",

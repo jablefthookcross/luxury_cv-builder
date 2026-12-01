@@ -3,10 +3,20 @@
 -- Execute this script in Supabase Dashboard -> SQL Editor
 -- =========================================================
 
+-- 0. Create App Users Table (Persistent accounts surviving ephemeral server restarts)
+CREATE TABLE IF NOT EXISTS public.app_users (
+    id UUID PRIMARY KEY,
+    username TEXT UNIQUE NOT NULL,
+    full_name TEXT DEFAULT '',
+    password_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
 -- 1. Create Profiles Table (Stores user's baseline master profile)
 CREATE TABLE IF NOT EXISTS public.profiles (
-    id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
-    full_name TEXT DEFAULT 'Michał Kosowski',
+    id UUID PRIMARY KEY,
+    full_name TEXT DEFAULT '',
+    title TEXT DEFAULT '',
     email TEXT UNIQUE,
     phone TEXT DEFAULT '',
     location TEXT DEFAULT 'Warszawa',
@@ -19,6 +29,9 @@ CREATE TABLE IF NOT EXISTS public.profiles (
     education JSONB DEFAULT '[]'::jsonb,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now())
 );
+
+-- Safe migration if public.profiles already existed without 'title' column:
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS title TEXT DEFAULT '';
 
 -- 2. Create Saved Tailored CVs Table (Stores company-tailored CVs)
 CREATE TABLE IF NOT EXISTS public.saved_cvs (

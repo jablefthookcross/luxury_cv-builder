@@ -15,6 +15,59 @@ from pathlib import Path
 APP_DIR = Path(__file__).parent
 CATALOG_PATH = APP_DIR / "it_terms_catalog.json"
 
+GEMINI_MODELS_TO_TRY = [
+    "gemini-3.5-flash-lite",
+    "gemini-flash-lite-latest",
+    "gemini-3.1-flash-lite",
+    "gemini-3.8-flash",
+]
+
+
+def call_gemini_json(
+    prompt_text: str,
+    api_key: str,
+    temperature: float = 0.1,
+    max_output_tokens: int = 2048,
+    timeout: int = 12,
+) -> Dict[str, Any]:
+    """Call Google Gemini generateContent with structured JSON output and automatic model fallback."""
+    last_error = None
+    cleaned_key = api_key.strip()
+
+    for model in GEMINI_MODELS_TO_TRY:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={cleaned_key}"
+        payload = {
+            "contents": [{"role": "user", "parts": [{"text": prompt_text}]}],
+            "generationConfig": {
+                "responseMimeType": "application/json",
+                "temperature": temperature,
+                "maxOutputTokens": max_output_tokens,
+            },
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as response:
+                raw_resp = response.read().decode("utf-8")
+                data = json.loads(raw_resp)
+                text_content = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+                if text_content.startswith("```"):
+                    text_content = re.sub(r"^```(?:json)?\s*|\s*```$", "", text_content, flags=re.DOTALL).strip()
+                parsed = json.loads(text_content)
+                if isinstance(parsed, dict):
+                    return parsed
+        except Exception as e:
+            last_error = e
+            if isinstance(e, urllib.error.HTTPError) and e.code in [400, 401, 403]:
+                break
+            continue
+
+    raise RuntimeError(f"All Gemini models failed: {last_error}")
+
 PROMPT_JOB_EXTRACTION = """
 Jesteś starszym architektem rekrutacji technicznej w obszarze QA / Software Engineering.
 Twoim zadaniem jest precyzyjna analiza surowego tekstu ogłoszenia o pracę i wyekstrahowanie kluczowych wymagań technicznych.
@@ -135,48 +188,14 @@ class JobExtractor:
     @staticmethod
     def _extract_with_gemini(cleaned_text: str, api_key: str) -> Dict[str, Any]:
         """Calls Gemini Flash API with Structured JSON Outputs."""
-        models_to_try = ["gemini-2.5-flash", "gemini-flash-latest", "gemini-2.5-pro"]
-        last_error = None
-
-        for model in models_to_try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-            payload = {
-                "contents": [
-                    {
-                        "role": "user",
-                        "parts": [
-                            {"text": f"{PROMPT_JOB_EXTRACTION}\n\nOFERTA PRACY:\n{cleaned_text}"}
-                        ]
-                    }
-                ],
-                "generationConfig": {
-                    "response_mime_type": "application/json",
-                    "temperature": 0.1,
-                    "max_output_tokens": 1200
-                }
-            }
-
-            req = urllib.request.Request(
-                url,
-                data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST"
-            )
-
-            try:
-                with urllib.request.urlopen(req, timeout=6) as response:
-                    raw_resp = response.read().decode("utf-8")
-                    data = json.loads(raw_resp)
-                    text_content = data["candidates"][0]["content"]["parts"][0]["text"]
-                    parsed = json.loads(text_content)
-                    return JobExtractor._sanitize_spec(parsed)
-            except Exception as e:
-                last_error = e
-                if isinstance(e, urllib.error.HTTPError) and e.code in [400, 401, 403, 404, 429]:
-                    break
-                continue
-
-        raise RuntimeError(f"All Gemini models failed: {last_error}")
+        parsed = call_gemini_json(
+            prompt_text=f"{PROMPT_JOB_EXTRACTION}\n\nOFERTA PRACY:\n{cleaned_text}",
+            api_key=api_key,
+            temperature=0.1,
+            max_output_tokens=1200,
+            timeout=10,
+        )
+        return JobExtractor._sanitize_spec(parsed)
 
     @staticmethod
     def _extract_with_nlp(cleaned_text: str) -> Dict[str, Any]:

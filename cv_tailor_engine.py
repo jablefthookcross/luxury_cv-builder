@@ -11,6 +11,7 @@ import urllib.request
 import urllib.error
 from typing import Dict, Any, List, Optional
 from pathlib import Path
+from job_extractor import call_gemini_json
 
 PROMPT_CV_TAILORING = """
 Jesteś elitarnym architektem CV dla inżynierów QA i automatyzacji testów.
@@ -290,7 +291,6 @@ class CVTailorEngine:
     @staticmethod
     def _tailor_with_gemini(master_profile: Dict[str, Any], job_spec: Dict[str, Any], lang: str, api_key: str) -> Dict[str, Any]:
         """Calls Gemini Flash API for synthesis."""
-        models_to_try = ["gemini-2.5-flash", "gemini-flash-latest", "gemini-2.5-pro"]
         prompt = PROMPT_CV_TAILORING.replace("{LANG}", "English" if lang == "en" else "Polski")
         input_data = {
             "master_profile": {
@@ -301,46 +301,13 @@ class CVTailorEngine:
             },
             "job_spec": job_spec
         }
-
-        last_error = None
-        for model in models_to_try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-            payload = {
-                "contents": [
-                    {
-                        "role": "user",
-                        "parts": [
-                            {"text": f"{prompt}\n\nDANE WEJŚCIOWE:\n{json.dumps(input_data, ensure_ascii=False, indent=2)}"}
-                        ]
-                    }
-                ],
-                "generationConfig": {
-                    "response_mime_type": "application/json",
-                    "temperature": 0.1,
-                    "max_output_tokens": 2048
-                }
-            }
-
-            req = urllib.request.Request(
-                url,
-                data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST"
-            )
-
-            try:
-                with urllib.request.urlopen(req, timeout=6) as response:
-                    raw_resp = response.read().decode("utf-8")
-                    data = json.loads(raw_resp)
-                    text_content = data["candidates"][0]["content"]["parts"][0]["text"]
-                    return json.loads(text_content)
-            except Exception as e:
-                last_error = e
-                if isinstance(e, urllib.error.HTTPError) and e.code in [400, 401, 403, 404, 429]:
-                    break
-                continue
-
-        raise RuntimeError(f"All Gemini models failed in tailoring: {last_error}")
+        return call_gemini_json(
+            prompt_text=f"{prompt}\n\nDANE WEJŚCIOWE:\n{json.dumps(input_data, ensure_ascii=False, indent=2)}",
+            api_key=api_key,
+            temperature=0.1,
+            max_output_tokens=2048,
+            timeout=12,
+        )
 
     @staticmethod
     def _tailor_with_nlp(master_profile: Dict[str, Any], job_spec: Dict[str, Any], lang: str = "pl") -> Dict[str, Any]:
