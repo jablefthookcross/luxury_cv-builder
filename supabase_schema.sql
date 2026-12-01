@@ -12,6 +12,9 @@ CREATE TABLE IF NOT EXISTS public.app_users (
     created_at TEXT NOT NULL
 );
 
+-- Allow backend operations when using SUPABASE_ANON_KEY without service role key:
+ALTER TABLE public.app_users DISABLE ROW LEVEL SECURITY;
+
 -- 1. Create Profiles Table (Stores user's baseline master profile)
 CREATE TABLE IF NOT EXISTS public.profiles (
     id UUID PRIMARY KEY,

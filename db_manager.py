@@ -35,7 +35,11 @@ AUTH_SECRET = os.environ.get("SUPABASE_ANON_KEY", "vitaecraft-secret-token-key-2
 
 # Supabase Cloud Client (Optional / Secondary Vault)
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "")
-SUPABASE_KEY = os.environ.get("SUPABASE_ANON_KEY", "") or os.environ.get("SUPABASE_KEY", "")
+SUPABASE_KEY = (
+    os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
+    or os.environ.get("SUPABASE_ANON_KEY", "")
+    or os.environ.get("SUPABASE_KEY", "")
+)
 
 supabase_client = None
 if SUPABASE_URL and SUPABASE_KEY:
